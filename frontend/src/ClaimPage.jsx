@@ -46,13 +46,20 @@ export default function ClaimPage({ account, chainOk, info, refresh, connectButt
       const player = BigInt(form.playerAddress.trim());
       if (player === 0n) throw new Error('玩家地址不能为 0');
       const salt = hexOf(BigInt(form.salt.trim()));
-      const tx = await account.execute({
-        contractAddress: CONTRACT,
-        entrypoint: 'claim_jackpot',
-        calldata: [roundId.toString(), hexOf(player), salt],
-      });
+      const tx = await account.execute([
+        {
+          contractAddress: CONTRACT,
+          entrypoint: 'claim_jackpot',
+          calldata: [roundId.toString(), hexOf(player), salt],
+        },
+        {
+          contractAddress: CONTRACT,
+          entrypoint: 'start_next_round_game',
+          calldata: [],
+        },
+      ]);
       setTxHash(tx.transaction_hash);
-      setOk('领取交易已提交，等待链上确认...');
+      setOk('领取并开始新游戏交易已提交，等待链上确认...');
       await refresh();
       const next = loadSecrets().filter(
         (s) =>
@@ -65,7 +72,7 @@ export default function ClaimPage({ account, chainOk, info, refresh, connectButt
       saveSecrets(next);
       setSecrets(next);
       onClaimed?.(next);
-      setOk('领取成功！');
+      setOk('领取成功，新一轮游戏已开始！');
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -184,7 +191,8 @@ export default function ClaimPage({ account, chainOk, info, refresh, connectButt
             </button>
 
             <div className="tip">
-              合约会校验 Poseidon(round_id, player_address, salt) 是否等于当前最后买家。
+              合约会校验 Poseidon(round_id, player_address, salt) 是否等于当前最后买家。领取成功后会自动调用
+              start_next_round_game 开始下一轮游戏。
             </div>
             {error && <div className="status error">{error}</div>}
             {ok && (

@@ -212,17 +212,7 @@ input {
   border-color: rgba(52, 211, 153, 0.45);
 }
 
-.hero-start {
-  margin-top: 12px;
-  width: 100%;
-  background: #fff;
-  color: #312e81;
-  border-color: transparent;
-}
 
-.hero-start:hover:not(:disabled) {
-  background: #eef2ff;
-}
 
 .hero-count {
   display: flex;
@@ -803,6 +793,33 @@ input {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
   color: var(--muted);
+}
+
+.next-round {
+  margin-top: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.next-round h4 {
+  margin: 0 0 5px;
+}
+
+.next-round p {
+  margin: 0;
+}
+
+.next-round .status {
+  flex-basis: 100%;
+  margin-top: 0;
+}
+
+.next-round .status.info {
+  background: #eef2ff;
+  color: var(--primary-dark);
 }
 
 .footer {

@@ -19,7 +19,7 @@ export default function App() {
   const [rpcError, setRpcError] = useState('');
   const [connecting, setConnecting] = useState(false);
   const [starting, setStarting] = useState(false);
-  const [flash, setFlash] = useState(null);
+  const [startState, setStartState] = useState(null);
   const [page, setPage] = useState(() => (location.hash.startsWith('#/claim') ? 'claim' : 'buy'));
 
   async function refresh() {
@@ -71,9 +71,9 @@ export default function App() {
     }
   }
 
-  async function handleStart() {
+  async function handleStartNextRound() {
     setRpcError('');
-    setFlash(null);
+    setStartState(null);
     if (!account) {
       handleConnect();
       return;
@@ -89,12 +89,12 @@ export default function App() {
         entrypoint: 'start_next_round_game',
         calldata: [],
       });
-      setFlash({ type: 'info', text: '已提交开始新游戏交易，等待链上确认...' });
+      setStartState({ type: 'info', text: '交易已提交，等待链上确认...' });
       await provider.waitForTransaction(tx.transaction_hash);
       await refresh();
-      setFlash({ type: 'ok', text: '新游戏已开始！' });
+      setStartState({ type: 'ok', text: '新游戏已开始！' });
     } catch (e) {
-      setFlash({ type: 'error', text: `开始新游戏失败: ${errorText(e)}` });
+      setStartState({ type: 'error', text: `开始新游戏失败: ${errorText(e)}` });
     } finally {
       setStarting(false);
     }
@@ -153,7 +153,6 @@ export default function App() {
 
       <main className="container">
         {rpcError && <div className="notice error">{rpcError}</div>}
-        {flash && <div className={`notice ${flash.type}`}>{flash.text}</div>}
 
         <section className="hero">
           <div className="hero-buyer">
@@ -185,20 +184,10 @@ export default function App() {
                 ? '读取中...'
                 : ended
                   ? hasBuyer
-                    ? '轮次已结束，等待最后买家领取奖池。'
-                    : '轮次已结束，任何人都可以开始新游戏。'
+                    ? '轮次已结束，最后买家领奖后将自动开始新游戏。'
+                    : '轮次已结束，等待开始下一轮。'
                   : `预计还有 ${fmtTime(blocksLeft * 2)}`}
             </div>
-            {ended && (
-              <button
-                className="btn hero-start"
-                disabled={starting || !canStart}
-                title={hasBuyer ? '需最后买家先领取奖池' : ''}
-                onClick={handleStart}
-              >
-                {starting ? '开始中...' : '开始新游戏'}
-              </button>
-            )}
           </div>
         </section>
 
@@ -231,6 +220,30 @@ export default function App() {
             onClaimed={refresh}
           />
         )}
+
+        <section className="card next-round">
+          <div>
+            <h4>开始新游戏</h4>
+            <p className="muted small">
+              {info.endBlock === null
+                ? '读取链上状态中...'
+                : !ended
+                  ? '本轮还在进行中，结束后才能开始新游戏。'
+                  : hasBuyer
+                    ? '请等待最后买家领取奖池后再开始新游戏。'
+                    : '本轮已结束，任何人都可以调用合约开始下一轮游戏。'}
+            </p>
+          </div>
+          <button
+            className="btn primary"
+            disabled={starting || !canStart}
+            onClick={handleStartNextRound}
+            title={hasBuyer ? '需最后买家先领取奖池' : ''}
+          >
+            {starting ? '提交中...' : '开始新游戏'}
+          </button>
+          {startState && <div className={`status ${startState.type}`}>{startState.text}</div>}
+        </section>
       </main>
 
       <footer className="footer">
