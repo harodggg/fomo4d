@@ -7,7 +7,17 @@ export const provider = new RpcProvider({ nodeUrl: RPC_URL });
 
 export const hexOf = (n) => `0x${BigInt(n).toString(16)}`;
 export const short = (v, a = 6, b = 4) => (v && v.length > a + b + 3 ? `${v.slice(0, a)}...${v.slice(-b)}` : v || '');
-export const errorText = (e) => e?.message || e?.error?.message || String(e);
+export const errorText = (e) => {
+  if (!e) return '未知错误';
+  if (typeof e === 'string') return e;
+  if (e.message) return String(e.message);
+  if (e.error?.message) return String(e.error.message);
+  try {
+    const text = JSON.stringify(e);
+    if (text && text !== '{}') return text;
+  } catch {}
+  return String(e);
+};
 export const sameHex = (a, b) => {
   try {
     return BigInt(a) === BigInt(b);
