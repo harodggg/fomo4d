@@ -5,8 +5,9 @@ import { loadSecrets, saveSecrets } from './storage.js';
 
 const DAPP_NAME = (import.meta.env.VITE_SHADOW_DAPP_NAME || 'fomo4d').trim();
 const ANONYMIZER = '0x04f33230dc57855c6e7eabe66dfa0fde82c5458fd0e54827cdb7cb4c474888a7';
+const POOL = '0x040337b1af3c663e86e333bab5a4b28da8d4652a15a69beee2b677776ffe812a';
 const NONCE = '0x0';
-const FEE_BUFFER = 1_000_000_000_000_000_000n;
+const DEFAULT_POOL_FEE = 4_500_000_000_000_000_000n;
 
 const decodeU256 = (res) => BigInt(res?.[0] ?? 0) + (BigInt(res?.[1] ?? 0) << 128n);
 const zeroTransfer = (recipient) => ({
@@ -77,6 +78,15 @@ export default function PrivacyPage({ account, chainOk, info, refresh, walletApi
   const [ok, setOk] = useState('');
   const [txHash, setTxHash] = useState('');
   const [needsRegister, setNeedsRegister] = useState(false);
+  const [poolFee, setPoolFee] = useState(DEFAULT_POOL_FEE);
+
+  useEffect(() => {
+    if (!chainOk) return;
+    provider
+      .callContract({ contractAddress: POOL, entrypoint: 'get_fee_amount', calldata: [] }, 'latest')
+      .then((res) => setPoolFee(decodeU256(res)))
+      .catch(() => {});
+  }, [chainOk]);
 
   const cost = info?.cost ?? 10_000_000_000_000_000_000n;
   const roundId = info?.roundId?.toString();
@@ -215,9 +225,9 @@ export default function PrivacyPage({ account, chainOk, info, refresh, walletApi
     try {
       const wei = parseAmount(amount);
       if (shielded === null) throw new Error('请先点击「授权读取隐私余额」');
-      if (shielded < wei + FEE_BUFFER) {
+      if (shielded < wei + poolFee) {
         throw new Error(
-          `隐私池余额不足：需要至少 ${fmtStrk(wei + FEE_BUFFER)}（含 1 STRK 手续费预留），当前 ${fmtStrk(shielded)}`,
+          `隐私池余额不足：需要至少 ${fmtStrk(wei + poolFee)}（含隐私池手续费 ${fmtStrk(poolFee)}），当前 ${fmtStrk(shielded)}`,
         );
       }
       if (!shadow) throw new Error('Shadow Account 尚未解析完成');
@@ -255,12 +265,12 @@ export default function PrivacyPage({ account, chainOk, info, refresh, walletApi
     }
     // Shadow Account 余额不足时，同一笔隐私交易内从隐私池补足下注金额。
     const needWithdraw = shadowBalance === null || shadowBalance < cost;
-    const required = needWithdraw ? cost + FEE_BUFFER : FEE_BUFFER;
+    const required = needWithdraw ? cost + poolFee : poolFee;
     if (shielded < required) {
       setError(
         needWithdraw
-          ? `隐私池余额不足：下注需要至少 ${fmtStrk(cost + FEE_BUFFER)}（下注 ${fmtStrk(cost)} + 1 STRK 手续费预留），当前 ${fmtStrk(shielded)}。`
-          : '隐私池余额不足，至少保留 1 STRK 用于支付手续费。',
+          ? `隐私池余额不足：直接下注需要至少 ${fmtStrk(cost + poolFee)}（下注 ${fmtStrk(cost)} + 隐私池手续费 ${fmtStrk(poolFee)}），当前 ${fmtStrk(shielded)}。`
+          : `隐私池余额不足：每笔隐私交易需从隐私池扣除手续费 ${fmtStrk(poolFee)}，当前 ${fmtStrk(shielded)}，请先在钱包内 Shield 更多 STRK。`,
       );
       return;
     }
@@ -311,7 +321,7 @@ export default function PrivacyPage({ account, chainOk, info, refresh, walletApi
   const hasShadowFunds = shadowBalance !== null && shadowBalance > 0n;
   const activeStep = shadowBalance !== null && shadowBalance >= cost ? 2 : 1;
   const needWithdrawForBet = shadowBalance === null || shadowBalance < cost;
-  const betRequired = needWithdrawForBet ? cost + FEE_BUFFER : FEE_BUFFER;
+  const betRequired = needWithdrawForBet ? cost + poolFee : poolFee;
   const canSend =
     Boolean(shadow) && shielded !== null && Boolean(amount.trim()) && !busy && !needsRegister;
   const canBet =
@@ -412,7 +422,7 @@ export default function PrivacyPage({ account, chainOk, info, refresh, walletApi
                 ) : (
                   <>
                     <strong>{fmtStrk(shielded)}</strong>
-                    <small>Shielded STRK · 转入与手续费从余额扣除</small>
+                    <small>Shielded STRK · 手续费 {fmtStrk(poolFee)}/笔从余额扣除</small>
                   </>
                 )}
               </div>
@@ -509,7 +519,7 @@ export default function PrivacyPage({ account, chainOk, info, refresh, walletApi
               {needWithdrawForBet && shielded !== null && shadowBalance !== null && (
                 <div className="hint-line">
                   将从隐私池补足 {fmtStrk(cost > shadowBalance ? cost - shadowBalance : 0n)}，需隐私池余额 ≥{' '}
-                  {fmtStrk(cost + FEE_BUFFER)}
+                  {fmtStrk(cost + poolFee)}（含手续费 {fmtStrk(poolFee)}）
                 </div>
               )}
               <button
@@ -572,7 +582,7 @@ export default function PrivacyPage({ account, chainOk, info, refresh, walletApi
               <ul>
                 <li>主钱包只与隐私池交互，不直接出现在 Shadow Account 的交易里。</li>
                 <li>Shadow Account 是每个 DApp 独立的伪匿名地址，余额与下注调用公开。</li>
-                <li>手续费（约 $0.25）从隐私池余额扣除，主钱包公开 STRK 不参与支付。</li>
+                <li>每笔隐私交易手续费 {fmtStrk(poolFee)} 从隐私池余额扣除，主钱包公开 STRK 不参与支付。</li>
                 <li>下注密钥保存在浏览器，领奖时使用对应 Salt 与 Shadow Account 地址。</li>
               </ul>
               <div className="privacy-address-note">
