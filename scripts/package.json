@@ -1,0 +1,6 @@
+{
+  "type": "module",
+  "dependencies": {
+    "starknet": "^11.14.2"
+  }
+}

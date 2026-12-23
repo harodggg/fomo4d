@@ -3,3 +3,8 @@ target
 snfoundry_trace/
 coverage/
 profile/
+scripts/node_modules/
+scripts/package-lock.json
+frontend/node_modules/
+frontend/dist/
+
