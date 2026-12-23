@@ -1,13 +1,11 @@
 import { useEffect, useState } from 'react';
 import { CONTRACT, STRK, errorText, fmtStrk, hexOf, provider, sameHex, short } from './contract.js';
 import { createCommitment } from './commitment.js';
-import { loadSecrets, saveSecrets } from './storage.js';
+import { loadPrivacySecrets, savePrivacySecrets } from './storage.js';
 
 const DAPP_NAME = (import.meta.env.VITE_SHADOW_DAPP_NAME || 'fomo4d').trim();
 const ANONYMIZER = '0x04f33230dc57855c6e7eabe66dfa0fde82c5458fd0e54827cdb7cb4c474888a7';
-const POOL = '0x040337b1af3c663e86e333bab5a4b28da8d4652a15a69beee2b677776ffe812a';
 const NONCE = '0x0';
-const DEFAULT_POOL_FEE = 4_500_000_000_000_000_000n;
 
 const decodeU256 = (res) => BigInt(res?.[0] ?? 0) + (BigInt(res?.[1] ?? 0) << 128n);
 const zeroTransfer = (recipient) => ({
@@ -66,66 +64,25 @@ async function resolveShadow(account) {
   return { address: res[2], deployed: BigInt(res[3]) !== 0n, partial };
 }
 
-export default function PrivacyPage({ account, chainOk, info, refresh, walletApiVersions = [], connectButton }) {
+export default function PrivacyPage({ account, chainOk, walletApiVersions = [], connectButton, info, refresh }) {
   const [resolveNonce, setResolveNonce] = useState(0);
   const [shadow, setShadow] = useState(null);
   const [shadowBalance, setShadowBalance] = useState(null);
   const [shielded, setShielded] = useState(null);
-  const [secrets, setSecrets] = useState(loadSecrets);
   const [amount, setAmount] = useState('');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [ok, setOk] = useState('');
   const [txHash, setTxHash] = useState('');
   const [needsRegister, setNeedsRegister] = useState(false);
-  const [poolFee, setPoolFee] = useState(DEFAULT_POOL_FEE);
+  const [privacySecrets, setPrivacySecrets] = useState(loadPrivacySecrets);
 
-  useEffect(() => {
-    if (!chainOk) return;
-    provider
-      .callContract({ contractAddress: POOL, entrypoint: 'get_fee_amount', calldata: [] }, 'latest')
-      .then((res) => setPoolFee(decodeU256(res)))
-      .catch(() => {});
-  }, [chainOk]);
-
-  const cost = info?.cost ?? 10_000_000_000_000_000_000n;
-  const roundId = info?.roundId?.toString();
-  const ended =
-    info?.blockNumber !== null &&
-    info?.blockNumber !== undefined &&
-    info?.endBlock !== null &&
-    info?.endBlock !== undefined &&
-    info.blockNumber >= Number(info.endBlock);
-  const current = secrets.find(
-    (s) => s.roundId === roundId && shadow && sameHex(s.playerAddress, shadow.address),
-  );
-
-  useEffect(() => {
-    if (!shadow || !roundId || !chainOk) return;
-    const list = loadSecrets();
-    if (list.some((s) => s.roundId === roundId && sameHex(s.playerAddress, shadow.address))) {
-      setSecrets(list);
-      return;
-    }
-    try {
-      const result = createCommitment(info.roundId, shadow.address);
-      const next = [
-        ...list,
-        {
-          roundId,
-          playerAddress: shadow.address,
-          commitment: result.commitment,
-          salt: result.salt,
-          shadow: true,
-          createdAt: Date.now(),
-        },
-      ];
-      saveSecrets(next);
-      setSecrets(next);
-    } catch (e) {
-      setError(errorText(e));
-    }
-  }, [shadow, roundId, chainOk, info?.roundId]);
+  const roundId = info.roundId?.toString();
+  const privacyCurrent =
+    shadow && roundId
+      ? privacySecrets.find((s) => s.roundId === roundId && sameHex(s.playerAddress, shadow.address))
+      : null;
+  const cost = info.cost ?? 10_000_000_000_000_000_000n;
 
   useEffect(() => {
     let cancelled = false;
@@ -171,6 +128,25 @@ export default function PrivacyPage({ account, chainOk, info, refresh, walletApi
     };
   }, [account, chainOk, resolveNonce, walletApiVersions]);
 
+  useEffect(() => {
+    if (!shadow || !roundId || privacyCurrent) return;
+    try {
+      const result = createCommitment(info.roundId, shadow.address);
+      const record = {
+        roundId,
+        playerAddress: shadow.address,
+        commitment: result.commitment,
+        salt: result.salt,
+        createdAt: Date.now(),
+      };
+      const next = [...loadPrivacySecrets(), record];
+      savePrivacySecrets(next);
+      setPrivacySecrets(next);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }, [shadow, roundId, privacyCurrent, info.roundId]);
+
   async function refreshShadowBalance(address) {
     try {
       const res = await provider.callContract(
@@ -188,8 +164,6 @@ export default function PrivacyPage({ account, chainOk, info, refresh, walletApi
     if (text.toUpperCase().includes('NOT_REGISTERED')) {
       setNeedsRegister(true);
       setError('请先注册 STRK20 隐私账户。');
-    } else if (/insufficient funds|insufficient fee|pay fee/i.test(text)) {
-      setError('隐私池（Shielded）STRK 余额不足，无法支付隐私交易手续费。请先在钱包内 Shield 更多 STRK。');
     } else {
       setError(text);
     }
@@ -208,7 +182,6 @@ export default function PrivacyPage({ account, chainOk, info, refresh, walletApi
       setOk('交易已提交，等待链上确认...');
       await provider.waitForTransaction(result.transaction_hash);
       if (shadow) await refreshShadowBalance(shadow.address);
-      await refresh?.();
       setShielded(null);
       setOk(label);
       return true;
@@ -224,12 +197,7 @@ export default function PrivacyPage({ account, chainOk, info, refresh, walletApi
   async function handleSendToShadow() {
     try {
       const wei = parseAmount(amount);
-      if (shielded === null) throw new Error('请先点击「授权读取隐私余额」');
-      if (shielded < wei + poolFee) {
-        throw new Error(
-          `隐私池余额不足：需要至少 ${fmtStrk(wei + poolFee)}（含隐私池手续费 ${fmtStrk(poolFee)}），当前 ${fmtStrk(shielded)}`,
-        );
-      }
+      if (shielded !== null && wei > shielded) throw new Error('发送数量超过当前隐私池余额');
       if (!shadow) throw new Error('Shadow Account 尚未解析完成');
       const actions = [
         { type: 'withdraw', token: STRK, amount: hexOf(wei), recipient: shadow.address },
@@ -249,53 +217,84 @@ export default function PrivacyPage({ account, chainOk, info, refresh, walletApi
     }
   }
 
-  async function handleBet() {
-    if (!shadow) return;
-    if (!current) {
-      setError('正在生成下注密钥，请稍候。');
-      return;
-    }
-    if (ended) {
-      setError('本轮已结束，无法下注。');
-      return;
-    }
-    if (shielded === null) {
-      setError('请先点击「授权读取隐私余额」。');
-      return;
-    }
-    // Shadow Account 余额不足时，同一笔隐私交易内从隐私池补足下注金额。
-    const needWithdraw = shadowBalance === null || shadowBalance < cost;
-    const required = needWithdraw ? cost + poolFee : poolFee;
-    if (shielded < required) {
-      setError(
-        needWithdraw
-          ? `隐私池余额不足：直接下注需要至少 ${fmtStrk(cost + poolFee)}（下注 ${fmtStrk(cost)} + 隐私池手续费 ${fmtStrk(poolFee)}），当前 ${fmtStrk(shielded)}。`
-          : `隐私池余额不足：每笔隐私交易需从隐私池扣除手续费 ${fmtStrk(poolFee)}，当前 ${fmtStrk(shielded)}，请先在钱包内 Shield 更多 STRK。`,
+  async function handlePrivacyBuy() {
+    if (!shadow || !privacyCurrent) return;
+    const actions = [
+      {
+        type: 'shadow_account_invoke',
+        dapp_name: DAPP_NAME,
+        nonce: NONCE,
+        calls: [
+          {
+            contractAddress: STRK,
+            entrypoint: 'approve',
+            calldata: [CONTRACT, cost.toString(), '0'],
+          },
+          {
+            contractAddress: CONTRACT,
+            entrypoint: 'buy_key',
+            calldata: [privacyCurrent.commitment],
+          },
+        ],
+        collect_policy: { type: 'exact', amount: '0x0' },
+      },
+    ];
+    const done = await runAction('buy', actions, '隐私购买成功！你已成为当前最后买家。');
+    if (done) await refresh();
+  }
+
+  async function handlePrivacyClaim() {
+    if (!privacyCurrent) return;
+    const actions = [
+      { type: 'transfer', token: STRK, amount: 'OPEN', recipient: account.address },
+      {
+        type: 'shadow_account_invoke',
+        dapp_name: DAPP_NAME,
+        nonce: NONCE,
+        calls: [
+          {
+            contractAddress: CONTRACT,
+            entrypoint: 'claim_jackpot',
+            calldata: [
+              privacyCurrent.roundId,
+              hexOf(privacyCurrent.playerAddress),
+              hexOf(privacyCurrent.salt),
+            ],
+          },
+          { contractAddress: CONTRACT, entrypoint: 'start_next_round_game', calldata: [] },
+        ],
+        collect_policy: { type: 'all' },
+      },
+    ];
+    const done = await runAction('claim', actions, '隐私领奖成功，奖励已自动收回隐私池！');
+    if (done) {
+      const next = loadPrivacySecrets().filter(
+        (s) =>
+          !(
+            s.roundId === privacyCurrent.roundId &&
+            sameHex(s.playerAddress, privacyCurrent.playerAddress) &&
+            sameHex(s.salt, privacyCurrent.salt)
+          ),
       );
-      return;
+      savePrivacySecrets(next);
+      setPrivacySecrets(next);
+      await refresh();
     }
-    const invoke = {
-      type: 'shadow_account_invoke',
-      dapp_name: DAPP_NAME,
-      nonce: NONCE,
-      calls: [
-        {
-          contractAddress: STRK,
-          entrypoint: 'approve',
-          calldata: [CONTRACT, hexOf(cost), '0x0'],
-        },
-        {
-          contractAddress: CONTRACT,
-          entrypoint: 'buy_key',
-          calldata: [current.commitment],
-        },
-      ],
-      collect_policy: { type: 'exact', amount: '0x0' },
-    };
-    const actions = needWithdraw
-      ? [{ type: 'withdraw', token: STRK, amount: hexOf(cost), recipient: shadow.address }, invoke]
-      : [invoke];
-    await runAction('bet', actions, '隐私下注成功！');
+  }
+
+  async function handleCollectToPool() {
+    if (!shadow) return;
+    const actions = [
+      { type: 'transfer', token: STRK, amount: 'OPEN', recipient: account.address },
+      {
+        type: 'shadow_account_invoke',
+        dapp_name: DAPP_NAME,
+        nonce: NONCE,
+        calls: [zeroTransfer(shadow.address)],
+        collect_policy: { type: 'all' },
+      },
+    ];
+    await runAction('collect', actions, 'Shadow Account 余额已存入隐私池。');
   }
 
   async function handleRegister() {
@@ -319,29 +318,40 @@ export default function PrivacyPage({ account, chainOk, info, refresh, walletApi
   }
 
   const hasShadowFunds = shadowBalance !== null && shadowBalance > 0n;
-  const activeStep = shadowBalance !== null && shadowBalance >= cost ? 2 : 1;
-  const needWithdrawForBet = shadowBalance === null || shadowBalance < cost;
-  const betRequired = needWithdrawForBet ? cost + poolFee : poolFee;
-  const canSend =
-    Boolean(shadow) && shielded !== null && Boolean(amount.trim()) && !busy && !needsRegister;
-  const canBet =
-    Boolean(shadow) &&
-    Boolean(current) &&
-    !ended &&
-    shielded !== null &&
-    shielded >= betRequired &&
-    !busy &&
-    !needsRegister;
+  const ended =
+    info.endBlock !== null && info.blockNumber !== null && BigInt(info.blockNumber) >= info.endBlock;
+  const hasBuyer = info.lastBuyer !== null && !sameHex(info.lastBuyer, 0);
+  const isLastWinner = Boolean(
+    privacyCurrent && hasBuyer && sameHex(privacyCurrent.commitment, info.lastBuyer),
+  );
+  const claimEligible = isLastWinner && ended;
+  const enoughBalance = shadowBalance !== null && shadowBalance >= cost;
+  const canSend = Boolean(shadow) && Boolean(amount.trim()) && !busy && !needsRegister;
+  const canBuy = Boolean(shadow && privacyCurrent && account && !ended && !busy && enoughBalance && !needsRegister);
+  const canCollect = Boolean(shadow) && hasShadowFunds && !busy && !needsRegister;
+
+  let focus = 'fund';
+  if (claimEligible) focus = 'claim';
+  else if (ended) focus = 'collect';
+  else if (enoughBalance && privacyCurrent) focus = 'buy';
+  else if (hasShadowFunds && !enoughBalance) focus = 'fund';
+  else if (hasShadowFunds) focus = 'collect';
+
+  const steps = [
+    ['1', 'fund', '转入', '隐私池 → Shadow'],
+    ['2', 'buy', '下注', 'Shadow 买钥匙'],
+    ['3', 'claim', '领奖', '领奖并收回'],
+    ['4', 'collect', '收回', '剩余余额'],
+  ];
 
   return (
     <div className="page privacy-page">
       <div className="privacy-hero">
         <div>
           <span className="eyebrow">STRK20 PRIVACY POOL</span>
-          <h2>隐私中转 · Shadow Account</h2>
+          <h2>隐私下注 · Shadow Account</h2>
           <p>
-            先把隐私池资金发送到与主钱包不绑定的 Shadow Account，再由 Shadow Account 隐私下注购买钥匙。
-            链上出入公开透明，但不会绑定你的主钱包。
+            资金通过 Shadow Account 完成购买钥匙与领取奖池；链上出入公开透明，但不会绑定你的主钱包。
           </p>
         </div>
         <div className="privacy-hero-badges">
@@ -362,22 +372,19 @@ export default function PrivacyPage({ account, chainOk, info, refresh, walletApi
       ) : (
         <div className="privacy-grid">
           <div className="card privacy-main">
-            <div className="privacy-flow-head">
-              <div className={`flow-step ${activeStep === 1 ? 'active' : 'done'}`}>
-                <span>1</span>
-                <div>
-                  <strong>发送到 Shadow Account</strong>
-                  <small>从隐私池余额转出</small>
+            <div className="privacy-flow-head steps4">
+              {steps.map(([num, key, title, sub], index) => (
+                <div key={key} style={{ display: 'contents' }}>
+                  <div className={`flow-step ${focus === key ? 'active' : ''}`}>
+                    <span>{num}</span>
+                    <div>
+                      <strong>{title}</strong>
+                      <small>{sub}</small>
+                    </div>
+                  </div>
+                  {index < steps.length - 1 && <div className="flow-line" />}
                 </div>
-              </div>
-              <div className="flow-line" />
-              <div className={`flow-step ${activeStep === 2 ? 'active' : ''}`}>
-                <span>2</span>
-                <div>
-                  <strong>隐私下注</strong>
-                  <small>Shadow Account 调用 buy_key</small>
-                </div>
-              </div>
+              ))}
             </div>
 
             <div className="shadow-identity">
@@ -402,29 +409,15 @@ export default function PrivacyPage({ account, chainOk, info, refresh, walletApi
             </div>
 
             <div className="asset-switch">
-              <div className={`asset-box ${shielded === null ? 'auth-box' : ''}`}>
+              <div className={`asset-box ${shielded === null ? 'muted-box' : ''}`}>
                 <div className="asset-head">
                   <span>隐私池余额</span>
-                  {shielded !== null && (
-                    <button className="btn ghost sm" disabled={Boolean(busy) || !account} onClick={readShielded}>
-                      {busy === 'balance' ? '读取中...' : '刷新'}
-                    </button>
-                  )}
-                </div>
-                {shielded === null ? (
-                  <button
-                    className="btn primary lg full auth-read-btn"
-                    disabled={Boolean(busy) || !account}
-                    onClick={readShielded}
-                  >
-                    {busy === 'balance' ? '等待钱包授权...' : '授权读取隐私余额'}
+                  <button className="btn ghost sm" disabled={Boolean(busy) || !account} onClick={readShielded}>
+                    {busy === 'balance' ? '读取中...' : shielded === null ? '读取余额' : '刷新'}
                   </button>
-                ) : (
-                  <>
-                    <strong>{fmtStrk(shielded)}</strong>
-                    <small>Shielded STRK · 手续费 {fmtStrk(poolFee)}/笔从余额扣除</small>
-                  </>
-                )}
+                </div>
+                <strong>{shielded === null ? '需要授权读取' : fmtStrk(shielded)}</strong>
+                <small>{shielded === null ? '点击读取后可使用比例快捷输入' : 'Shielded STRK'}</small>
               </div>
               <div className="asset-arrow">→</div>
               <div className={`asset-box ${hasShadowFunds ? 'highlight' : ''}`}>
@@ -433,7 +426,7 @@ export default function PrivacyPage({ account, chainOk, info, refresh, walletApi
                   <span className="pill muted">公开</span>
                 </div>
                 <strong>{fmtStrk(shadowBalance)}</strong>
-                <small>{hasShadowFunds ? '可用于 Shadow Account 隐私下注' : '等待接收资金'}</small>
+                <small>{hasShadowFunds ? '可用于下注或一键收回' : '等待接收资金'}</small>
               </div>
             </div>
 
@@ -449,11 +442,11 @@ export default function PrivacyPage({ account, chainOk, info, refresh, walletApi
               </div>
             )}
 
-            <div className={`privacy-action ${activeStep === 1 ? 'is-focus' : ''}`}>
+            <div className={`privacy-action ${focus === 'fund' ? 'is-focus' : ''}`}>
               <div className="action-title">
                 <span className="action-num">01</span>
                 <div>
-                  <h4>发送资金到 Shadow Account</h4>
+                  <h4>转入 Shadow Account</h4>
                   <p className="muted small">从隐私池余额转出；链上可见，但无法关联你的主钱包。</p>
                 </div>
               </div>
@@ -487,7 +480,7 @@ export default function PrivacyPage({ account, chainOk, info, refresh, walletApi
                 <div className="hint-line">隐私池余额为 0，请先在钱包中 Shield STRK。</div>
               )}
               <button
-                className={`btn lg full ${activeStep === 1 ? 'primary' : 'ghost'}`}
+                className={`btn lg full ${focus === 'fund' ? 'primary' : 'ghost'}`}
                 disabled={!canSend}
                 onClick={handleSendToShadow}
               >
@@ -495,43 +488,105 @@ export default function PrivacyPage({ account, chainOk, info, refresh, walletApi
               </button>
             </div>
 
-            <div className={`privacy-action ${activeStep === 2 ? 'is-focus' : ''}`}>
+            <div className={`privacy-action ${focus === 'buy' ? 'is-focus' : ''}`}>
               <div className="action-title">
                 <span className="action-num">02</span>
                 <div>
-                  <h4>隐私下注 · Shadow Account</h4>
-                  <p className="muted small">
-                    通过 Shadow Account 调用 buy_key 下注 {fmtStrk(cost)}；Shadow Account 余额不足时自动从隐私池补足。
-                  </p>
+                  <h4>隐私下注 · Buy Key</h4>
+                  <p className="muted small">由 Shadow Account 调用合约购买钥匙，链上不暴露主钱包。</p>
                 </div>
               </div>
-              <div className="shadow-identity">
-                <div className="shadow-identity-main">
-                  <span className="label">本轮 Commitment（链上公开）· Salt 已保存到浏览器</span>
-                  <code>{current ? current.commitment : '正在生成...'}</code>
+              <div className="bet-meta">
+                <div>
+                  <span>当前轮次</span>
+                  <strong>#{roundId ?? '-'}</strong>
                 </div>
-                <div className="shadow-identity-actions">
-                  <span className={`pill ${ended ? 'red' : 'green'}`}>
-                    {ended ? '本轮已结束' : `Round #${roundId ?? '-'}`}
-                  </span>
+                <div>
+                  <span>钥匙价格</span>
+                  <strong>{fmtStrk(cost)}</strong>
+                </div>
+                <div className="bet-commit">
+                  <span>Commitment</span>
+                  <code>{privacyCurrent ? short(privacyCurrent.commitment, 10, 8) : '准备中...'}</code>
                 </div>
               </div>
-              {needWithdrawForBet && shielded !== null && shadowBalance !== null && (
+              {isLastWinner && (
+                <div className={`status sm ${ended ? 'ok' : 'ok'}`}>
+                  {ended ? '本轮已结束，你是最后买家，可立即领奖。' : '你当前是最后买家。'}
+                </div>
+              )}
+              {!enoughBalance && shadowBalance !== null && (
                 <div className="hint-line">
-                  将从隐私池补足 {fmtStrk(cost > shadowBalance ? cost - shadowBalance : 0n)}，需隐私池余额 ≥{' '}
-                  {fmtStrk(cost + poolFee)}（含手续费 {fmtStrk(poolFee)}）
+                  Shadow Account 余额不足，请先执行第 01 步转入至少 {fmtStrk(cost)}。
+                </div>
+              )}
+              {shadowBalance === null && (
+                <div className="hint-line">正在读取 Shadow Account 余额...</div>
+              )}
+              <button
+                className={`btn lg full ${focus === 'buy' ? 'primary' : 'ghost'}`}
+                disabled={!canBuy}
+                onClick={handlePrivacyBuy}
+              >
+                {busy === 'buy' ? '等待钱包确认与证明...' : `隐私购买钥匙 · ${fmtStrk(cost)}`}
+              </button>
+              <div className="muted small" style={{ marginTop: 8 }}>
+                Salt 已自动保存到浏览器；领奖时仍需使用同一浏览器。
+              </div>
+            </div>
+
+            <div className={`privacy-action ${focus === 'claim' ? 'is-focus' : ''}`}>
+              <div className="action-title">
+                <span className="action-num">03</span>
+                <div>
+                  <h4>隐私领奖 · Claim Jackpot</h4>
+                  <p className="muted small">由 Shadow Account 领取奖池并自动开始下一轮，奖励同时收回隐私池。</p>
+                </div>
+              </div>
+              {!claimEligible && (
+                <div className="guide-inline">
+                  {!privacyCurrent
+                    ? '正在准备本轮隐私承诺...'
+                    : !isLastWinner
+                      ? hasBuyer
+                        ? '当前最后买家不是你，本轮无需领奖。'
+                        : '本轮暂无买家。'
+                      : !ended
+                        ? '你是当前最后买家，等待轮次结束后即可领奖。'
+                        : '暂不可领取。'}
                 </div>
               )}
               <button
-                className={`btn lg full ${activeStep === 2 ? 'primary' : 'ghost'}`}
-                disabled={!canBet}
-                onClick={handleBet}
+                className={`btn lg full ${focus === 'claim' ? 'primary' : 'ghost'}`}
+                disabled={!claimEligible || Boolean(busy)}
+                onClick={handlePrivacyClaim}
               >
-                {busy === 'bet'
+                {busy === 'claim'
                   ? '等待钱包确认与证明...'
-                  : ended
-                    ? '本轮已结束'
-                    : `隐私下注 · ${fmtStrk(cost)}`}
+                  : claimEligible && info.pot !== null
+                    ? `隐私领取奖池并收回隐私池 · ${fmtStrk(info.pot)}`
+                    : '隐私领取奖池并收回隐私池'}
+              </button>
+            </div>
+
+            <div className={`privacy-action ${focus === 'collect' ? 'is-focus' : ''}`}>
+              <div className="action-title">
+                <span className="action-num">04</span>
+                <div>
+                  <h4>收回隐私池</h4>
+                  <p className="muted small">把 Shadow Account 中的剩余公开余额一键转回隐私池。</p>
+                </div>
+              </div>
+              <button
+                className={`btn lg full ${focus === 'collect' ? 'primary' : 'ghost'}`}
+                disabled={!canCollect}
+                onClick={handleCollectToPool}
+              >
+                {busy === 'collect'
+                  ? '等待钱包确认与证明...'
+                  : hasShadowFunds
+                    ? `全部收回隐私池 · ${fmtStrk(shadowBalance)}`
+                    : '暂无余额可收回'}
               </button>
             </div>
           </div>
@@ -544,9 +599,10 @@ export default function PrivacyPage({ account, chainOk, info, refresh, walletApi
               </div>
               {!error && !ok && (
                 <div className="guide-list">
-                  <div><span>①</span>点击「授权读取隐私余额」确认隐私池额度</div>
-                  <div><span>②</span>从隐私池发送 STRK 到 Shadow Account</div>
-                  <div><span>③</span>通过 Shadow Account 隐私下注购买钥匙</div>
+                  <div><span>①</span>转入 STRK 到 Shadow Account</div>
+                  <div><span>②</span>隐私购买钥匙成为最后买家</div>
+                  <div><span>③</span>轮次结束后隐私领奖，奖励自动收回隐私池</div>
+                  <div><span>④</span>剩余余额也可一键收回隐私池</div>
                 </div>
               )}
               {error && (
@@ -580,10 +636,9 @@ export default function PrivacyPage({ account, chainOk, info, refresh, walletApi
             <div className="card privacy-notes">
               <h4>为什么出入不绑定？</h4>
               <ul>
-                <li>主钱包只与隐私池交互，不直接出现在 Shadow Account 的交易里。</li>
-                <li>Shadow Account 是每个 DApp 独立的伪匿名地址，余额与下注调用公开。</li>
-                <li>每笔隐私交易手续费 {fmtStrk(poolFee)} 从隐私池余额扣除，主钱包公开 STRK 不参与支付。</li>
-                <li>下注密钥保存在浏览器，领奖时使用对应 Salt 与 Shadow Account 地址。</li>
+                <li>主钱包只与隐私池交互，不直接出现在 Shadow Account 的购买与领奖交易里。</li>
+                <li>Shadow Account 是每个 DApp 独立的伪匿名地址，余额与调用公开。</li>
+                <li>领奖时奖励先进入 Shadow Account，并在同一笔交易中自动收回隐私池。</li>
               </ul>
               <div className="privacy-address-note">
                 当前 DApp 命名空间：<code>{DAPP_NAME}</code>
